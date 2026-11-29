@@ -119,6 +119,20 @@ class SettingsPage(QWidget):
         f.addRow("Share of daily sales you win", self.capture)
         f.addRow("Reject if 75th pct is above 25th by more than", self.spread)
 
+        f = group("Your Auctionator scans")
+        self.use_auc = QCheckBox("Use prices from my own Auctionator scans when they are newer")
+        self.wow_folder = QLineEdit()
+        self.wow_folder.setPlaceholderText(r"e.g. E:\Games\World of Warcraft\_forever_")
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(self._browse)
+        row = QHBoxLayout(); row.addWidget(self.wow_folder, 1); row.addWidget(browse)
+        self.auc_realm = QLineEdit()
+        f.addRow(self.use_auc)
+        f.addRow("WoW Forever folder", row)
+        f.addRow("Auctionator realm name", self.auc_realm)
+        f.addRow(QLabel("Auctionator saves its data when you /reload, log out or exit. "
+                        "The scanner picks it up within 10 seconds."))
+
         f = group("Scanning")
         self.interval = int_box(15, 24 * 60, " min")
         self.notify = QCheckBox("Show a notification for new opportunities")
@@ -171,6 +185,9 @@ class SettingsPage(QWidget):
         self.interval.setValue(s.scan_interval_minutes)
         self.notify.setChecked(s.notify_new_opportunities)
         self.key.setText(s.api_key)
+        self.use_auc.setChecked(s.use_auctionator)
+        self.wow_folder.setText(s.wow_folder)
+        self.auc_realm.setText(s.auctionator_realm)
 
     def collect(self) -> Settings:
         bp = lambda box: int(round(box.value() * 100))
@@ -192,7 +209,15 @@ class SettingsPage(QWidget):
             market_capture_bp=bp(self.capture), max_reference_spread_bp=bp(self.spread),
             scan_interval_minutes=self.interval.value(), notify_new_opportunities=self.notify.isChecked(),
             api_key=self.key.text().strip(),
+            use_auctionator=self.use_auc.isChecked(), wow_folder=self.wow_folder.text().strip(),
+            auctionator_realm=self.auc_realm.text().strip() or "PvP Alliance",
         )
+
+    def _browse(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+        d = QFileDialog.getExistingDirectory(self, "Select the _forever_ folder", self.wow_folder.text())
+        if d:
+            self.wow_folder.setText(d)
 
     def save(self) -> None:
         try:

@@ -109,7 +109,9 @@ def _build(data: MarketData, r: Recipe, crafts: int, now: datetime, s: Settings)
         assumptions=assumptions, risks=risk_notes,
         reasons=[f"Reagents {fmt(cost // crafts)} per craft vs {fmt(sale.resale.price * r.qty_min)} "
                  f"conservative resale of the output.",
-                 f"{r.result_name} sells about {sale.snapshot.sales_per_day:g}/day."],
+                 f"{r.result_name} sells about {sale.snapshot.sales_per_day:g}/day.",
+                 f"Output's cheapest listing from {data.price_source.get(r.result_id, 'AHledger')} "
+                 f"({sale.snapshot.observed_at.astimezone():%d %b %H:%M})."],
         recipe_known=known,
     )
 

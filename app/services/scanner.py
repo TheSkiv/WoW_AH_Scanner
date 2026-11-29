@@ -21,6 +21,7 @@ from app.services.parsers import (
     parse_pricetable,
     parse_signals,
 )
+from app.services.auctionator import AuctionatorData, apply_to_market
 from app.strategies.recipes import eligibility
 from app.strategies.run import StrategyResult, run_strategies
 
@@ -145,10 +146,12 @@ def prefilter_recipes(data: MarketData, s: Settings) -> tuple[set[int], dict[int
 
 
 class Scanner:
-    def __init__(self, client: AhLedgerClient, settings: Settings, item_cache: ItemInfoCache):
+    def __init__(self, client: AhLedgerClient, settings: Settings, item_cache: ItemInfoCache,
+                 auctionator: "AuctionatorData | None" = None):
         self.client = client
         self.s = settings
         self.items = item_cache
+        self.auctionator = auctionator
 
     def scan(self, progress: Progress | None = None, now: Callable[[], datetime] | None = None) -> ScanOutcome:
         clock = now or (lambda: datetime.now(timezone.utc))
@@ -164,8 +167,13 @@ class Scanner:
             try:
                 _, observed, prices, rep = parse_pricetable(self.client.pricetable(m))
                 data.prices, data.prices_as_of = prices, observed
+                data.base_prices = dict(prices)
                 if rep.skipped:
                     log.warning("price table: %d rows skipped", rep.skipped)
+                if self.auctionator is not None:
+                    n = apply_to_market(data, self.auctionator, now=clock(),
+                                        max_age_hours=self.s.max_data_age_hours)
+                    log.info("Auctionator overlay: %d items use your own scan", n)
             except (ApiError, ParseError) as e:
                 errors["pricetable"] = str(e)
 
@@ -274,3 +282,19 @@ class Scanner:
                     data.urls[iid] = info["url"]
         self.items.save()
         report("Item details done", total, total)
+
+
+def reevaluate(data: MarketData, auctionator: "AuctionatorData | None", settings: Settings,
+               now: datetime) -> StrategyResult:
+    """Recalculate opportunities from the last download with new Auctionator prices.
+    No network requests."""
+    if data.base_prices:
+        data.prices = dict(data.base_prices)
+    data.price_source = {}
+    if auctionator is not None:
+        apply_to_market(data, auctionator, now=now, max_age_hours=settings.max_data_age_hours)
+    result = run_strategies(data, now, settings)
+    page = MARKET_PAGE.format(slashed=settings.market_id.replace(".", "/"))
+    for o in result.opportunities + result.unallocated:
+        o.url = data.urls.get(o.item_id) or page
+    return result

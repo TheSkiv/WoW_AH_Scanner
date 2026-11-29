@@ -36,7 +36,8 @@ from app.models.money import fmt
 from app.models.settings import Settings
 from app.services.client import AhLedgerClient
 from app.services.history import History
-from app.services.scanner import ItemInfoCache, ScanOutcome, Scanner
+from app.services.auctionator import AuctionatorSource, candidate_wow_folders
+from app.services.scanner import ItemInfoCache, ScanOutcome, Scanner, reevaluate
 from app.strategies.recipes import eligibility, kind_for
 from app.ui.detail import DetailPanel
 from app.ui.models import SORT_ROLE, KindFilterProxy, ListModel, OpportunityModel, local_time
@@ -109,6 +110,12 @@ class MainWindow(QMainWindow):
         self.history = history
         self.item_cache = item_cache
         self.client = self._make_client()
+        self.auc = AuctionatorSource()
+        if not settings.wow_folder:
+            found = candidate_wow_folders()
+            if found:
+                settings.wow_folder = str(found[0])
+                settings.save(paths.config_file())
         self.last: ScanOutcome | None = None
         self.thread: QThread | None = None
         self.worker: ScanWorker | None = None
@@ -126,7 +133,7 @@ class MainWindow(QMainWindow):
         # --- header: cards ---
         grid = QGridLayout()
         names = ["Total bankroll", "Available capital", "Reserved cash", "Opportunities",
-                 "Last successful update", "Market data age", "Scanner status"]
+                 "Last successful update", "Market data age", "Your Auctionator scan", "Scanner status"]
         self.cards: dict[str, QLabel] = {}
         for i, n in enumerate(names):
             f, v = card(n)
@@ -191,6 +198,10 @@ class MainWindow(QMainWindow):
         self.tick = QTimer(self)
         self.tick.timeout.connect(self._refresh_header)
         self.tick.start(30_000)
+        self.auc_timer = QTimer(self)
+        self.auc_timer.timeout.connect(self._check_auctionator)
+        self.auc_timer.start(10_000)
+        self._check_auctionator(initial=True)
 
         self._refresh_header()
         self._refresh_history()
@@ -279,8 +290,10 @@ class MainWindow(QMainWindow):
         self.past_model = ListModel(["Scan", "Type", "Item", "Buy", "Est. resale", "Est. profit", "ROI", "Qty",
                                      "Risk", "Later median", "Later cheapest"])
         self.gone_model = ListModel(["Last seen", "Key", "Item"])
+        self.postings_model = ListModel(["Posted", "Item", "Quantity", "Buyout per unit", "Total"])
         for model, title in ((self.past_model, "Detected opportunities (estimate vs later price)"),
-                             (self.scans_model, "Scans"), (self.gone_model, "Disappeared")):
+                             (self.scans_model, "Scans"), (self.gone_model, "Disappeared"),
+                             (self.postings_model, "My postings (Auctionator)")):
             v = QTableView()
             v.setModel(model)
             v.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
@@ -304,7 +317,8 @@ class MainWindow(QMainWindow):
         if self.thread is not None or self.closing:
             return
         self.client.cancel_event.clear()
-        scanner = Scanner(self.client, self.settings, self.item_cache)
+        auc = self.auc.data if self.settings.use_auctionator else None
+        scanner = Scanner(self.client, self.settings, self.item_cache, auc)
         self.thread = QThread(self)
         self.worker = ScanWorker(scanner)
         self.worker.moveToThread(self.thread)
@@ -478,6 +492,53 @@ class MainWindow(QMainWindow):
         self.settings.known_recipes = sorted(known)
         self.settings.save(paths.config_file())
 
+    def _check_auctionator(self, initial: bool = False) -> None:
+        """Reload Auctionator.lua when WoW rewrites it; re-score without downloading."""
+        if not self.settings.use_auctionator:
+            self.cards["Your Auctionator scan"].setText("off")
+            return
+        changed = self.auc.refresh(self.settings.wow_folder, self.settings.auctionator_realm)
+        self._refresh_auctionator_card()
+        if not changed:
+            return
+        self._fill_postings()
+        if initial or self.last is None or self.thread is not None or not self.last.data.prices:
+            return
+        res = reevaluate(self.last.data, self.auc.data, self.settings, datetime.now(timezone.utc))
+        self.last.result = res
+        self._fill_opportunities()
+        self._refresh_header()
+        n = sum(1 for v in self.last.data.price_source.values() if v == "Auctionator")
+        self.statusBar().showMessage(f"Your Auctionator scan was updated: {n} prices refreshed, "
+                                     f"{len(res.opportunities)} opportunities.", 15_000)
+        self._notify(res.opportunities)
+
+    def _refresh_auctionator_card(self) -> None:
+        card = self.cards["Your Auctionator scan"]
+        d = self.auc.data
+        if d is None or not d.items:
+            card.setText("not found")
+            card.setToolTip(self.auc.error or "")
+            card.setStyleSheet("color:#b26a00;")
+            return
+        when = d.full_scan_time or d.file_time
+        age = data_age_hours(when, datetime.now(timezone.utc)) or 0
+        card.setText(f"{local_time(when)} ({age * 60:.0f} min)" if age < 2 else f"{local_time(when)} ({age:.0f} h)")
+        card.setToolTip(f"{len(d.items):,} items, {len(d.gear):,} gear variants from {d.path}")
+        card.setStyleSheet("color:#2e7d32;" if age <= self.settings.max_data_age_hours else "")
+
+    def _fill_postings(self) -> None:
+        d = self.auc.data
+        if d is None:
+            self.postings_model.set_rows([])
+            return
+        names = dict(self.last.data.names) if self.last else {}
+        for iid, info in self.item_cache.items.items():
+            names.setdefault(iid, info.get("name", ""))
+        self.postings_model.set_rows([
+            (local_time(p.time), names.get(p.item_id) or p.key, p.quantity, fmt(p.price), fmt(p.price * p.quantity))
+            for p in d.postings])
+
     def _refresh_history(self) -> None:
         self.scans_model.set_rows([
             (r[0], local_time(datetime.fromisoformat(r[1])),
@@ -520,6 +581,8 @@ class MainWindow(QMainWindow):
         key_changed = s.api_key != self.settings.api_key
         self.settings = s
         s.save(paths.config_file())
+        self.auc = AuctionatorSource()
+        self._check_auctionator(initial=True)
         if key_changed and self.thread is None:
             self.client = self._make_client()
         self._update_timer()
@@ -532,6 +595,7 @@ class MainWindow(QMainWindow):
         self.closing = True
         self.timer.stop()
         self.tick.stop()
+        self.auc_timer.stop()
         self.client.cancel()
         if self.thread is not None:
             self.thread.quit()

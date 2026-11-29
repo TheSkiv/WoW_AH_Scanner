@@ -57,6 +57,11 @@ class Settings:
     enable_smelting: bool = True
     enable_crafting: bool = True
 
+    # Your own Auctionator scans (WoW Forever folder, e.g. E:\\Games\\World of Warcraft\\_forever_)
+    use_auctionator: bool = True
+    wow_folder: str = ""
+    auctionator_realm: str = "PvP Alliance"
+
     # Scanning / notifications
     scan_interval_minutes: int = 60
     notify_new_opportunities: bool = True

@@ -89,6 +89,8 @@ def _build(data: MarketData, item_id: int, name: str, qty: int, now: datetime, s
         risks=risk_notes,
         reasons=[
             f"Cheapest listing {fmt(cheapest)} vs conservative resale {fmt(sale.resale.price)}.",
+            f"Cheapest price and quantity from {data.price_source.get(item_id, 'AHledger')} "
+            f"({snap.observed_at.astimezone():%d %b %H:%M}).",
             f"Sells about {snap.sales_per_day:g} units/day; {snap.quantity} listed.",
         ],
     )

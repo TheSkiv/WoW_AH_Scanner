@@ -115,3 +115,7 @@ class MarketData:
     # reason others were skipped. None = examine everything (tests, offline use).
     examined: set[int] | None = None
     skipped_reason: dict[int, str] = field(default_factory=dict)
+    # Where each item's current cheapest price came from ("AHledger" or "Auctionator").
+    price_source: dict[int, str] = field(default_factory=dict)
+    base_prices: dict[int, PriceSnapshot] = field(default_factory=dict)  # AHledger only
+    auctionator_scan: datetime | None = None

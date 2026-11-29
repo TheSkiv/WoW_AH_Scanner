@@ -118,6 +118,11 @@ def test_no_trading_or_foreign_network_code():
     assert "session.get(" in src
     hosts = set(re.findall(r"https?://([a-zA-Z0-9.-]+)", src))
     assert hosts <= {"api.ahledger.com", "ahledger.com"}
-    for forbidden in ("ReadProcessMemory", "pyautogui", "pynput", "keyboard.press", "World of Warcraft\\\\_",
-                      "WTF/Account", "SendInput"):
+    for forbidden in ("ReadProcessMemory", "WriteProcessMemory", "pyautogui", "pynput", "keyboard.press",
+                      "SendInput", "pywinauto"):
         assert forbidden not in src
+    # Game files are only ever read: the Auctionator reader has no way to write.
+    reader = (APP_DIR / "services" / "auctionator.py").read_text(encoding="utf-8")
+    reader += (APP_DIR / "services" / "luasv.py").read_text(encoding="utf-8")
+    for w in ("write_bytes", "write_text", "open(", ".unlink(", "shutil", "os.remove", "rename("):
+        assert w not in reader

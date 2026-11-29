@@ -39,6 +39,13 @@ logs, item cache). Uninstalling leaves it in place; delete the folder to remove 
   new market yet, so they are information, not recommendations.
 * **History**: past scans, every opportunity found with the price observed after
   its expected selling time, and opportunities that disappeared.
+* **Your Auctionator scans**: the app reads Auctionator's saved data from your
+  WoW Forever folder (found automatically, or set it in Settings). Where your
+  own scan is newer than AHledger's, your cheapest prices and quantities are
+  used, and results are recalculated within 10 seconds of WoW saving the file
+  (on `/reload`, logout or exit). Its vendor prices fill gaps in deposit data,
+  and your posting history appears under History → My postings. The file is
+  only read, never changed.
 * **Settings**: bankroll, limits, skills, AH rules, scan interval. A free
   AHledger API key (ahledger.com account page) makes scans faster after
   10 Dec 2026, when keyless access drops to 30 requests/minute.
