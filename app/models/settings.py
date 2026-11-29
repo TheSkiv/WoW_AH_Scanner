@@ -80,12 +80,39 @@ class Settings:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Settings":
-        known = {f.name for f in fields(cls)}
-        clean = {k: v for k, v in d.items() if k in known}
-        if "deposit_rates_bp" in clean:
-            clean["deposit_rates_bp"] = {int(k): int(v) for k, v in clean["deposit_rates_bp"].items()}
+        """Build settings from a saved file, tolerating files from older or newer
+        versions: unknown keys are ignored, missing keys get defaults, and a value of
+        the wrong type falls back to its default instead of discarding the file."""
+        defaults = cls()
+        clean = {}
+        for f in fields(cls):
+            if f.name not in d:
+                continue
+            v, default = d[f.name], getattr(defaults, f.name)
+            try:
+                if f.name == "deposit_rates_bp":
+                    v = {int(k): int(x) for k, x in v.items()}
+                elif isinstance(default, bool):
+                    if not isinstance(v, bool):
+                        continue
+                elif isinstance(default, int) and default is not None:
+                    v = int(v)
+                elif isinstance(default, float):
+                    v = float(v)
+                elif isinstance(default, str):
+                    v = str(v)
+                elif isinstance(default, list):
+                    v = list(v)
+            except (TypeError, ValueError, AttributeError):
+                continue
+            clean[f.name] = v
         s = cls(**clean)
-        s.validate()
+        try:
+            s.validate()
+        except ValueError:
+            # keep everything else; reset only the bankroll trio that failed together
+            s.bankroll, s.cash_reserve = defaults.bankroll, defaults.cash_reserve
+            s.validate()
         return s
 
     @classmethod

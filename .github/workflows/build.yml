@@ -79,6 +79,9 @@ jobs:
         shell: pwsh
         run: |
           $setup = (Get-ChildItem dist/installer/*.exe).FullName
+          $data = "$env:LOCALAPPDATA\WoW_AH_Scanner"
+          Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
+          python tools/ci_data.py seed $data
           $log = "$env:RUNNER_TEMP\setup.log"
           $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CLOSEAPPLICATIONS","/LOG=`"$log`"" -PassThru
           $p.WaitForExit()
@@ -96,8 +99,10 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
           if (-not (Test-Path $exe)) { throw "app not installed at $exe" }
           if (-not $ok) { throw "app was not restarted after the silent install" }
+          Start-Sleep -Seconds 5
           Get-Process -Name "WoW AH Scanner" | Stop-Process -Force
           Write-Host "Silent install OK; app restarted by the installer"
+          python tools/ci_data.py check $data
 
       - uses: actions/upload-artifact@v4
         with:

@@ -44,6 +44,8 @@ class AuctionatorItem:
     last_day: date | None           # latest day it was seen
     observed_at: datetime | None    # best estimate of when `min_buyout` was seen
     daily_low: dict[date, int] = field(default_factory=dict)
+    daily_high: dict[date, int] = field(default_factory=dict)
+    daily_qty: dict[date, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -161,8 +163,12 @@ def _make_item(key: str, entry: dict, scan_time: datetime | None, scan_day: int 
             observed = datetime(d.year, d.month, d.day).astimezone(timezone.utc)
     daily_low = {day_date(d): min(v for v in (lows.get(d), highs.get(d)) if v is not None)
                  for d in days if lows.get(d) is not None or highs.get(d) is not None}
+    daily_high = {day_date(d): max(v for v in (lows.get(d), highs.get(d)) if v is not None)
+                  for d in days if lows.get(d) is not None or highs.get(d) is not None}
+    daily_qty = {day_date(d): q for d, q in avail.items()}
     return AuctionatorItem(key, item_id, _int(e.get("m")), avail.get(last) if last is not None else None,
-                           day_date(last) if last is not None else None, observed, daily_low)
+                           day_date(last) if last is not None else None, observed, daily_low,
+                           daily_high, daily_qty)
 
 
 def load(path: Path, realm: str) -> AuctionatorData:

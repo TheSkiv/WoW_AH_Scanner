@@ -27,7 +27,21 @@ finish first. Settings and history are kept. Turn it off under Settings →
 Scanning → *Install updates automatically*.
 
 **Your data** lives in `%LOCALAPPDATA%\WoW_AH_Scanner` (settings, history,
-logs, item cache). Uninstalling leaves it in place; delete the folder to remove it.
+logs, item cache), separate from the program, so installs and updates never
+replace it. Uninstalling leaves it in place; delete the folder to remove it.
+
+* **Kept indefinitely:** every scan, every opportunity found (with the price seen
+  after its selling time), disappeared opportunities, and a permanent archive of
+  your own Auctionator data: the daily low/high price and quantity of every item
+  and every auction you posted. Auctionator itself forgets old days; the archive
+  doesn't (about 150 MB a year).
+* **Safe across versions:** the history database is upgraded in place by additive
+  migrations (never dropping data), settings files from older or newer versions
+  load with your values kept, and before every automatic update a copy of the
+  database and settings is saved in `data\backups` (last 10 kept). Every build
+  tests a silent update over data left by an older version.
+* Raw AHledger price tables are not archived: their terms (from 10 Dec 2026)
+  allow keeping their data only for its cache lifetime.
 
 ## Using it
 * The app scans once at start and then every 60 minutes while it is open

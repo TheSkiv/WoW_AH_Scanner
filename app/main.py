@@ -40,8 +40,9 @@ def load_settings() -> Settings:
     except (ValueError, OSError) as e:
         logging.getLogger("app").error("settings unreadable (%s); using defaults", e)
         broken = paths.config_file()
-        if broken.exists():
-            broken.replace(broken.with_suffix(".broken.json"))
+        if broken.exists():  # keep a copy of the user's file; never just lose it
+            import shutil
+            shutil.copy2(broken, broken.with_suffix(".unreadable.json"))
         return Settings()
 
 

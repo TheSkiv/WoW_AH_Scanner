@@ -1,15 +1,21 @@
-"""Local history (SQLite): scans, detected opportunities, outcomes, notifications.
+"""Local history (SQLite), kept indefinitely: scans, detected opportunities,
+outcomes, notifications, and a permanent archive of the player's own Auctionator
+prices and postings.
 
-Only the scanner's own estimates are stored, plus one later observed price per
-opportunity to compare the estimate with what the market actually did. Raw
-AHledger price tables are never archived (AHledger terms, from 10 Dec 2026).
-No trading results are stored: the app does not trade."""
+Raw AHledger price tables are not archived (AHledger's terms from 10 Dec 2026
+allow keeping their answers only for their cache lifetime); the scanner's own
+estimates and the player's own scans are. No trading results are stored: the app
+does not trade.
+
+The database lives in the user's data folder, outside the program folder, so
+installs and updates never touch it. Its schema is versioned (PRAGMA user_version)
+and upgraded in place by additive migrations; a copy is saved before every update."""
 
 from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone  # noqa: F401
 from pathlib import Path
 
 from app.engine.opportunity import Opportunity
@@ -35,7 +41,23 @@ CREATE TABLE IF NOT EXISTS disappeared (
 CREATE TABLE IF NOT EXISTS notified (key TEXT PRIMARY KEY, buy_price INTEGER, at TEXT);
 """
 
-RETENTION_DAYS = 90
+# Additive migrations, applied in order. Never edit or remove an entry once released:
+# append a new one. Version N = len(MIGRATIONS[:N]).
+MIGRATIONS: list[str] = [
+    SCHEMA,  # 1: scans, opportunities, outcomes, disappeared, notified (v1.0.0)
+    """
+    CREATE TABLE IF NOT EXISTS price_archive (
+        day TEXT NOT NULL, item_id INTEGER NOT NULL, low INTEGER, high INTEGER, quantity INTEGER,
+        source TEXT NOT NULL DEFAULT 'Auctionator', PRIMARY KEY (day, item_id, source));
+    CREATE INDEX IF NOT EXISTS price_archive_item ON price_archive(item_id, day);
+    CREATE TABLE IF NOT EXISTS posting_archive (
+        key TEXT NOT NULL, item_id INTEGER, time TEXT NOT NULL, price INTEGER NOT NULL,
+        quantity INTEGER NOT NULL, UNIQUE (key, time, price, quantity));
+    CREATE TABLE IF NOT EXISTS item_names (item_id INTEGER PRIMARY KEY, name TEXT);
+    """,  # 2: permanent own-price and posting archive (v1.3.0)
+]
+SCHEMA_VERSION = len(MIGRATIONS)
+BACKUPS_KEPT = 10
 RENOTIFY_CHANGE_BP = 500  # notify again if the buy price moved more than 5 %
 
 
@@ -50,10 +72,34 @@ class History:
     def __init__(self, path: Path | str):
         if isinstance(path, Path):
             path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.execute("PRAGMA foreign_keys = ON")
-        self.db.executescript(SCHEMA)
-        self.db.commit()
+        self.migrate()
+
+    def migrate(self) -> int:
+        """Bring the schema up to date. Data is never dropped. A database written by
+        a newer version is left as it is (all migrations are additive)."""
+        current = self.db.execute("PRAGMA user_version").fetchone()[0]
+        for version in range(current, SCHEMA_VERSION):
+            self.db.executescript(MIGRATIONS[version])
+            self.db.execute(f"PRAGMA user_version = {version + 1}")
+            self.db.commit()
+        return self.db.execute("PRAGMA user_version").fetchone()[0]
+
+    def backup(self, folder: Path, label: str) -> Path:
+        """Consistent copy of the whole database (SQLite online backup)."""
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        target = folder / f"history-{stamp}-{label}.db"
+        dest = sqlite3.connect(str(target))
+        with dest:
+            self.db.backup(dest)
+        dest.close()
+        old = sorted(folder.glob("history-*.db"))
+        for f in old[:-BACKUPS_KEPT]:
+            f.unlink(missing_ok=True)
+        return target
 
     def close(self) -> None:
         self.db.close()
@@ -87,7 +133,6 @@ class History:
                     self.db.execute("INSERT INTO disappeared(scan_id, key, name, last_seen) VALUES (?,?,?,?)",
                                     (scan_id, key, name, outcome.started.isoformat()))
             self._record_outcomes(outcome)
-        self._purge(outcome.started)
         self.db.commit()
         return ScanRecord(scan_id, new_keys, disappeared)
 
@@ -123,9 +168,52 @@ class History:
             self.db.execute("INSERT INTO outcomes VALUES (?,?,?,?)",
                             (opp_id, now.isoformat(), p.median, p.min_buyout))
 
-    def _purge(self, now: datetime) -> None:
-        cutoff = (now - timedelta(days=RETENTION_DAYS)).isoformat()
-        self.db.execute("DELETE FROM scans WHERE started < ?", (cutoff,))
+    # --- permanent archive of the player's own data ---------------------------------
+    def archive_auctionator(self, auc) -> tuple[int, int]:
+        """Merge every day Auctionator still holds into the permanent archive.
+
+        Auctionator itself forgets old days; the archive keeps them. Re-reading the
+        same file is harmless: per item and day the lowest low, highest high and
+        largest quantity are kept. Returns (price rows written, new postings)."""
+        rows = []
+        for it in auc.items.values():
+            for day, low in it.daily_low.items():
+                rows.append((day.isoformat(), it.item_id, low, it.daily_high.get(day, low), it.daily_qty.get(day)))
+        self.db.executemany(
+            "INSERT INTO price_archive(day, item_id, low, high, quantity, source) VALUES (?,?,?,?,?,'Auctionator')"
+            " ON CONFLICT(day, item_id, source) DO UPDATE SET"
+            " low = MIN(COALESCE(low, excluded.low), COALESCE(excluded.low, low)),"
+            " high = MAX(COALESCE(high, excluded.high), COALESCE(excluded.high, high)),"
+            " quantity = MAX(COALESCE(quantity, 0), COALESCE(excluded.quantity, 0))", rows)
+        before = self.db.total_changes
+        self.db.executemany(
+            "INSERT OR IGNORE INTO posting_archive(key, item_id, time, price, quantity) VALUES (?,?,?,?,?)",
+            [(p.key, p.item_id, p.time.isoformat(), p.price, p.quantity) for p in auc.postings])
+        new_postings = self.db.total_changes - before
+        self.db.commit()
+        return len(rows), new_postings
+
+    def remember_names(self, names: dict[int, str]) -> None:
+        self.db.executemany("INSERT OR REPLACE INTO item_names VALUES (?,?)",
+                            [(k, v) for k, v in names.items() if v])
+        self.db.commit()
+
+    def price_series(self, item_id: int) -> list[tuple[str, int, int, int]]:
+        """(day, low, high, quantity) from the permanent archive, oldest first."""
+        return self.db.execute("SELECT day, low, high, quantity FROM price_archive"
+                               " WHERE item_id=? ORDER BY day", (item_id,)).fetchall()
+
+    def archived_postings(self, limit: int = 5000) -> list[tuple]:
+        return self.db.execute(
+            "SELECT p.time, COALESCE(n.name, p.key), p.quantity, p.price FROM posting_archive p"
+            " LEFT JOIN item_names n ON n.item_id = p.item_id ORDER BY p.time DESC LIMIT ?", (limit,)).fetchall()
+
+    def archive_summary(self) -> dict:
+        r = self.db.execute("SELECT COUNT(*), COUNT(DISTINCT item_id), MIN(day), MAX(day) FROM price_archive").fetchone()
+        s = self.db.execute("SELECT COUNT(*), MIN(started) FROM scans").fetchone()
+        p = self.db.execute("SELECT COUNT(*) FROM posting_archive").fetchone()
+        return {"price_rows": r[0], "items": r[1], "first_day": r[2], "last_day": r[3],
+                "scans": s[0], "first_scan": s[1], "postings": p[0]}
 
     # --- notifications -----------------------------------------------------------------
     def to_notify(self, opps: list[Opportunity]) -> list[Opportunity]:

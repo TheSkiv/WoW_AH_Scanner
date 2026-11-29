@@ -37,6 +37,7 @@ from app.models.money import fmt
 from app.models.settings import Settings
 from app.services.client import AhLedgerClient
 from app.services.history import History
+import shutil
 import threading
 
 from app.services import updater
@@ -296,7 +297,13 @@ class MainWindow(QMainWindow):
         return w
 
     def _build_history_tab(self) -> QWidget:
+        outer = QWidget()
+        lay = QVBoxLayout(outer)
+        self.archive_label = QLabel("")
+        self.archive_label.setWordWrap(True)
+        lay.addWidget(self.archive_label)
         tabs = QTabWidget()
+        lay.addWidget(tabs, 1)
         self.scans_model = ListModel(["#", "Started", "Prices as of", "Status", "Opportunities",
                                       "Rejected", "Requests", "Notes"])
         self.past_model = ListModel(["Scan", "Type", "Item", "Buy", "Est. resale", "Est. profit", "ROI", "Qty",
@@ -311,7 +318,7 @@ class MainWindow(QMainWindow):
             v.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
             v.horizontalHeader().setStretchLastSection(True)
             tabs.addTab(v, title)
-        return tabs
+        return outer
 
     # --- scanning ------------------------------------------------------------------------
     def _make_client(self) -> AhLedgerClient:
@@ -366,6 +373,7 @@ class MainWindow(QMainWindow):
     def _on_finished(self, out: ScanOutcome) -> None:
         self.last = out
         rec = self.history.record(out)
+        self.history.remember_names(out.data.names)
         self._fill_opportunities()
         self._fill_trends()
         self._fill_recipes()
@@ -457,7 +465,8 @@ class MainWindow(QMainWindow):
             return
         o = self.proxy.data(idx[0], Qt.UserRole)
         if o is not None:
-            self.detail.show_opportunity(o, self.last.data if self.last else None)
+            self.detail.show_opportunity(o, self.last.data if self.last else None,
+                                         self.history.price_series(o.item_id))
 
     def _fill_trends(self) -> None:
         sigs = self.last.data.signals if self.last else []
@@ -549,6 +558,15 @@ class MainWindow(QMainWindow):
             return  # wait for a running scan to finish
         path, version = self.pending_update
         log.info("installing update %s from %s", version, path)
+        try:
+            backups = paths.data_dir() / "backups"
+            self.history.backup(backups, f"before-{version}")
+            if paths.config_file().exists():
+                shutil.copy2(paths.config_file(), backups / f"settings-before-{version}.json")
+        except OSError as e:
+            log.error("backup before update failed: %s", e)
+            self.pending_update = None
+            return  # never update without a backup
         self._banner(f"Installing version {version}. The scanner will restart in a few seconds.", error=False)
         try:
             updater.launch_installer(Path(path))
@@ -567,7 +585,11 @@ class MainWindow(QMainWindow):
         self._refresh_auctionator_card()
         if not changed:
             return
+        if self.auc.data is not None and self.auc.data.items:
+            rows, new_posts = self.history.archive_auctionator(self.auc.data)
+            log.info("archived %d own price rows, %d new postings", rows, new_posts)
         self._fill_postings()
+        self._refresh_history()
         if initial or self.last is None or self.thread is not None or not self.last.data.prices:
             return
         res = reevaluate(self.last.data, self.auc.data, self.settings, datetime.now(timezone.utc))
@@ -594,16 +616,10 @@ class MainWindow(QMainWindow):
         card.setStyleSheet("color:#2e7d32;" if age <= self.settings.max_data_age_hours else "")
 
     def _fill_postings(self) -> None:
-        d = self.auc.data
-        if d is None:
-            self.postings_model.set_rows([])
-            return
-        names = dict(self.last.data.names) if self.last else {}
-        for iid, info in self.item_cache.items.items():
-            names.setdefault(iid, info.get("name", ""))
+        """All postings ever seen in Auctionator (the archive outlives Auctionator's own list)."""
         self.postings_model.set_rows([
-            (local_time(p.time), names.get(p.item_id) or p.key, p.quantity, fmt(p.price), fmt(p.price * p.quantity))
-            for p in d.postings])
+            (local_time(datetime.fromisoformat(r[0])), r[1], r[2], fmt(r[3]), fmt(r[3] * r[2]))
+            for r in self.history.archived_postings()])
 
     def _refresh_history(self) -> None:
         self.scans_model.set_rows([
@@ -617,6 +633,12 @@ class MainWindow(QMainWindow):
             for r in self.history.opportunities()])
         self.gone_model.set_rows([(local_time(datetime.fromisoformat(r[0])), r[1], r[2])
                                   for r in self.history.disappeared_list()])
+        a = self.history.archive_summary()
+        since = a["first_day"] or (a["first_scan"] or "")[:10] or "today"
+        self.archive_label.setText(
+            f"History is kept indefinitely (since {since}): {a['scans']:,} scans, "
+            f"{a['price_rows']:,} daily prices for {a['items']:,} items from your Auctionator scans, "
+            f"{a['postings']:,} postings. Stored in {paths.history_db()}; a backup is made before every update.")
 
     def _refresh_header(self) -> None:
         s = self.settings

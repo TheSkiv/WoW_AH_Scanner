@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from html import escape
 
 from PySide6.QtCharts import QChart, QChartView, QDateTimeAxis, QLineSeries, QValueAxis
@@ -79,59 +80,56 @@ class DetailPanel(QWidget):
         self.text.setHtml("<p style='color:#777'>Select an opportunity to see the full calculation.</p>")
         self.chart_view.setChart(QChart())
 
-    def show_opportunity(self, o: Opportunity, data: MarketData | None) -> None:
+    def show_opportunity(self, o: Opportunity, data: MarketData | None, archive=None) -> None:
         self.text.setHtml(opportunity_html(o, data))
-        self.chart_view.setChart(self.build_chart(o, data))
+        self.chart_view.setChart(self.build_chart(o, data, archive or []))
 
     @staticmethod
-    def build_chart(o: Opportunity, data: MarketData | None) -> QChart:
+    def build_chart(o: Opportunity, data: MarketData | None, archive=()) -> QChart:
+        """AHledger's 7-day hourly prices plus, when available, the player's own
+        daily lows from the permanent archive (any length of history)."""
         chart = QChart()
-        chart.setTitle(f"{o.name}: 7-day price (gold)" if o.kind.value == "Flip" else
-                       "Output item: 7-day price (gold)")
+        what = o.name if o.kind.value == "Flip" else "Output item"
+        points: dict[str, list[tuple[int, int]]] = {}
+
+        def ms(dt) -> int:
+            return QDateTime.fromSecsSinceEpoch(int(dt.timestamp())).toMSecsSinceEpoch()
+
         hist = data.history.get(o.item_id) if data else None
-        if not hist or not hist.series:
-            chart.setTitle("No price history available")
-            return chart
-        series = {name: QLineSeries() for name in ("Median", "Cheapest", "25th percentile")}
-        for n, s in series.items():
-            s.setName(n)
-        peak = max([v for p in hist.series for v in (p.median, p.min, p.p25) if v] + [o.resale_price])
-        unit, unit_name = (10_000, "gold") if peak >= 10_000 else (100, "silver")
-        chart.setTitle(chart.title().replace("(gold)", f"({unit_name})"))
-        lo, hi = None, None
-        for p in hist.series:
-            ms = QDateTime.fromSecsSinceEpoch(int(p.t.timestamp())).toMSecsSinceEpoch()
+        for p in (hist.series if hist else ()):
             for name, v in (("Median", p.median), ("Cheapest", p.min), ("25th percentile", p.p25)):
                 if v is not None:
-                    g = v / unit
-                    series[name].append(ms, g)
-                    lo = g if lo is None else min(lo, g)
-                    hi = g if hi is None else max(hi, g)
+                    points.setdefault(name, []).append((ms(p.t), v))
+        for day, low, _high, _qty in archive:
+            if low is not None:
+                d = datetime.fromisoformat(day).replace(hour=12)
+                points.setdefault("Your daily low (archive)", []).append((ms(d), low))
+        if not points:
+            chart.setTitle("No price history available")
+            return chart
+        all_t = [t for pts in points.values() for t, _ in pts]
+        points["Conservative resale"] = [(min(all_t), o.resale_price), (max(all_t), o.resale_price)]
+        peak = max(v for pts in points.values() for _, v in pts)
+        unit, unit_name = (10_000, "gold") if peak >= 10_000 else (100, "silver")
+        days = (max(all_t) - min(all_t)) / 86_400_000
+        chart.setTitle(f"{what}: price history, {days:.0f} days ({unit_name})")
         x = QDateTimeAxis()
-        x.setFormat("dd MMM")
+        x.setFormat("dd MMM" if days < 300 else "MMM yyyy")
         y = QValueAxis()
         y.setLabelFormat("%.2f")
-        if lo is not None:
-            pad = (hi - lo) * 0.1 or hi * 0.1 or 0.01
-            y.setRange(max(0, lo - pad), hi + pad)
+        vals = [v / unit for pts in points.values() for _, v in pts]
+        lo, hi = min(vals), max(vals)
+        pad = (hi - lo) * 0.1 or hi * 0.1 or 0.01
+        y.setRange(max(0, lo - pad), hi + pad)
         chart.addAxis(x, Qt.AlignBottom)
         chart.addAxis(y, Qt.AlignLeft)
-        for s in series.values():
+        for name, pts in points.items():
+            s = QLineSeries()
+            s.setName(name)
+            for t, v in sorted(pts):
+                s.append(t, v / unit)
             chart.addSeries(s)
             s.attachAxis(x)
             s.attachAxis(y)
-        res = QLineSeries()
-        res.setName("Conservative resale")
-        if hist.series:
-            first = QDateTime.fromSecsSinceEpoch(int(hist.series[0].t.timestamp())).toMSecsSinceEpoch()
-            last = QDateTime.fromSecsSinceEpoch(int(hist.series[-1].t.timestamp())).toMSecsSinceEpoch()
-            res.append(first, o.resale_price / unit)
-            res.append(last, o.resale_price / unit)
-            lo, hi = min(lo, o.resale_price / unit), max(hi, o.resale_price / unit)
-            pad = (hi - lo) * 0.1 or hi * 0.1 or 0.01
-            y.setRange(max(0, lo - pad), hi + pad)
-            chart.addSeries(res)
-            res.attachAxis(x)
-            res.attachAxis(y)
         chart.legend().setAlignment(Qt.AlignBottom)
         return chart
