@@ -14,8 +14,8 @@ or game files, and never asks for account details. Prices from AHledger.
 
 ## Install
 1. On GitHub open **Actions → Test and build Windows installer**, click the newest
-   green run and download the **WoW-AH-Scanner-Setup** artifact (or the Setup
-   `.exe` from **Releases** for tagged versions).
+   green run and download the **WoW-AH-Scanner-Setup** artifact, or download the
+   Setup `.exe` from the newest entry under **Releases**.
 2. Unzip if needed and run `WoW-AH-Scanner-Setup-x.y.z.exe`. No admin rights or
    Python needed. Tick "Create a desktop shortcut".
 3. Start **WoW AH Scanner** from the desktop or Start menu.
@@ -129,8 +129,8 @@ python tools/live_check.py       # one real scan, text report
 pyinstaller packaging/scanner.spec --noconfirm   # Windows build
 ```
 Every push to `main` runs the tests on Windows, a live scan report
-(`live-report` artifact), builds the app and the installer. Tag `vX.Y.Z` to
-publish a release.
+(`live-report` artifact), builds the app and the installer. Publishing a GitHub
+release (tag `vX.Y.Z`) builds that version and attaches the Setup `.exe` to it.
 
 Layout: `app/models` (money, settings, data), `app/services` (API client,
 parsers, scanner, history), `app/engine` (fees, pricing, sizing),
