@@ -73,8 +73,10 @@ def test_manual_scan_updates_results_and_history(window):
 def test_second_scan_saves_more_history(window):
     window.start_scan()
     assert wait_for(lambda: window.last is not None and window.thread is None)
+    # the app's own start-up scan may also have run (slow machines): count from here
+    n = len(window.history.scans())
     window.start_scan()
-    assert wait_for(lambda: len(window.history.scans()) == 2 and window.thread is None)
+    assert wait_for(lambda: len(window.history.scans()) > n and window.thread is None)
 
 
 def test_automatic_scanning_timer(window):
