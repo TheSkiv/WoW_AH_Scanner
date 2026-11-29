@@ -110,7 +110,9 @@ def test_prices_null_latest():
 
 
 def test_item_info_and_tooltip():
-    assert parse_item_info({"id": 12359, "name": "Thorium Bar", "vendorSell": 600}) == (12359, "Thorium Bar", 600)
+    assert parse_item_info({"id": 12359, "name": "Thorium Bar", "vendorSell": 600,
+                            "url": "https://ahledger.com/x"}) == (12359, "Thorium Bar", 600, "https://ahledger.com/x")
+    assert parse_item_info({"id": 1, "url": "https://evil.example/"})[3] == ""
     assert parse_item_info({"id": 1, "name": "X"})[2] is None
     tt = parse_tooltip({"market": {}, "items": [{"id": 2772, "name": "Iron Ore",
                                                   "observedAt": "2026-11-29T09:49:32.000Z"}]})

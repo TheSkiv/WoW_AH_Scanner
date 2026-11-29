@@ -105,6 +105,7 @@ class MarketData:
     prices_as_of: datetime | None = None
     names: dict[int, str] = field(default_factory=dict)
     vendor_prices: dict[int, int] = field(default_factory=dict)
+    urls: dict[int, str] = field(default_factory=dict)              # AHledger item pages
     history: dict[int, PriceHistory] = field(default_factory=dict)
     deals: list[Deal] = field(default_factory=list)
     signals: list[Signal] = field(default_factory=list)

@@ -12,8 +12,36 @@ liquid, profitable trades:
 It **never** buys, bids, cancels or lists anything, never touches the game client
 or game files, and never asks for account details. Prices from AHledger.
 
-> Status: Stage 2 (trading engine + tests). The desktop app, API client and
-> Windows installer come next.
+## Install
+1. On GitHub open **Actions → Test and build Windows installer**, click the newest
+   green run and download the **WoW-AH-Scanner-Setup** artifact (or the Setup
+   `.exe` from **Releases** for tagged versions).
+2. Unzip if needed and run `WoW-AH-Scanner-Setup-x.y.z.exe`. No admin rights or
+   Python needed. Tick "Create a desktop shortcut".
+3. Start **WoW AH Scanner** from the desktop or Start menu.
+
+**Update:** run the newer Setup file. It replaces the program and keeps your
+settings and history.
+
+**Your data** lives in `%LOCALAPPDATA%\WoW_AH_Scanner` (settings, history,
+logs, item cache). Uninstalling leaves it in place; delete the folder to remove it.
+
+## Using it
+* The app scans once at start and then every 60 minutes while it is open
+  (untick *Scan automatically* to scan only with **Scan now**). Closing the
+  window stops scanning. A "Downloading market data" label shows whenever it
+  is contacting AHledger.
+* **Opportunities**: click a row for the full calculation, price chart,
+  reagents, risks and a link to the item on AHledger. For flips, buy at most
+  the recommended quantity and never above **Max buy**.
+* **Recipes**: tick the recipes you have actually learned.
+* **Market trends**: AHledger signals. They have no tested track record on this
+  new market yet, so they are information, not recommendations.
+* **History**: past scans, every opportunity found with the price observed after
+  its expected selling time, and opportunities that disappeared.
+* **Settings**: bankroll, limits, skills, AH rules, scan interval. A free
+  AHledger API key (ahledger.com account page) makes scans faster after
+  10 Dec 2026, when keyless access drops to 30 requests/minute.
 
 ## How the calculations work
 
@@ -95,6 +123,17 @@ known are flagged.
 ## Development
 ```
 pip install -r requirements-dev.txt
-python -m pytest
+python -m pytest                 # unit, service and offscreen UI tests
+python app/main.py               # run from source (data goes to ./data and ./config)
+python tools/live_check.py       # one real scan, text report
+pyinstaller packaging/scanner.spec --noconfirm   # Windows build
 ```
+Every push to `main` runs the tests on Windows, a live scan report
+(`live-report` artifact), builds the app and the installer. Tag `vX.Y.Z` to
+publish a release.
+
+Layout: `app/models` (money, settings, data), `app/services` (API client,
+parsers, scanner, history), `app/engine` (fees, pricing, sizing),
+`app/strategies` (flip, smelting/crafting), `app/ui` (PySide6), `tests/`,
+`packaging/` (PyInstaller, Inno Setup).
 API investigation notes: [`docs/api_findings.md`](docs/api_findings.md).

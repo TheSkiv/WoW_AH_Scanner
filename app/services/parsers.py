@@ -258,14 +258,16 @@ def parse_prices(obj: dict) -> PriceHistory:
     )
 
 
-def parse_item_info(obj: dict) -> tuple[int, str, int | None]:
-    """/v1/items/{id}?game=forever: returns (id, name, vendor sell price or None).
+def parse_item_info(obj: dict) -> tuple[int, str, int | None, str]:
+    """/v1/items/{id}?game=forever: returns (id, name, vendor sell price or None, page url).
 
     Live field name is ``vendorSell`` (copper). Absent -> None, never guessed."""
     item_id = _int(obj.get("id"))
     if item_id is None:
         raise ParseError("missing item id")
-    return item_id, str(obj.get("name", "")), _int(obj.get("vendorSell"))
+    url = obj.get("url")
+    url = url if isinstance(url, str) and url.startswith("https://ahledger.com/") else ""
+    return item_id, str(obj.get("name", "")), _int(obj.get("vendorSell")), url
 
 
 def parse_tooltip(obj: dict) -> dict[int, tuple[str, datetime | None]]:

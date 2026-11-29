@@ -1,0 +1,82 @@
+name: Test and build Windows installer
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Run tests
+        run: python -m pytest -q
+
+      - name: Live scan against AHledger (validation report)
+        continue-on-error: true
+        run: python tools/live_check.py live_report.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-report
+          path: live_report.txt
+          if-no-files-found: ignore
+
+      - name: Version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") { $v = "${{ github.ref_name }}".TrimStart("v") }
+          else { $v = "1.0.${{ github.run_number }}" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Build app (PyInstaller, no console)
+        run: pyinstaller packaging/scanner.spec --noconfirm
+
+      - name: Smoke test the built executable starts
+        shell: pwsh
+        run: |
+          $env:WOW_AH_SCANNER_HOME = "$env:RUNNER_TEMP\smoke"
+          $p = Start-Process -FilePath "dist\WoW AH Scanner\WoW AH Scanner.exe" -PassThru
+          Start-Sleep -Seconds 15
+          if ($p.HasExited) { Get-Content "$env:RUNNER_TEMP\smoke\data\logs\scanner.log" -ErrorAction SilentlyContinue; throw "app exited early (code $($p.ExitCode))" }
+          Stop-Process -Id $p.Id -Force
+          Get-Content "$env:RUNNER_TEMP\smoke\data\logs\scanner.log"
+
+      - name: Install Inno Setup if missing
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+
+      - name: Build installer
+        shell: pwsh
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=${{ steps.ver.outputs.version }}" packaging\installer.iss'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WoW-AH-Scanner-Setup-${{ steps.ver.outputs.version }}
+          path: dist/installer/*.exe
+
+      - name: Publish release (tags only)
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: gh release create "${{ github.ref_name }}" dist/installer/*.exe --title "WoW AH Scanner ${{ steps.ver.outputs.version }}" --notes "Download the Setup .exe below and run it. Installing over an older version keeps your settings and history."
