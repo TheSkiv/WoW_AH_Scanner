@@ -78,14 +78,24 @@ jobs:
         shell: pwsh
         run: |
           $setup = (Get-ChildItem dist/installer/*.exe).FullName
-          $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CLOSEAPPLICATIONS" -PassThru -Wait
-          if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
+          $log = "$env:RUNNER_TEMP\setup.log"
+          $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CLOSEAPPLICATIONS","/LOG=`"$log`"" -PassThru
+          $p.WaitForExit()
+          Write-Host "installer exit code $($p.ExitCode)"
           $exe = "$env:LOCALAPPDATA\Programs\WoW AH Scanner\WoW AH Scanner.exe"
+          $ok = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Seconds 1
+            if (Get-Process -Name "WoW AH Scanner" -ErrorAction SilentlyContinue) { $ok = $true; break }
+          }
+          Write-Host "---- installer log (Run section) ----"
+          Get-Content $log -ErrorAction SilentlyContinue | Select-String -Pattern "Run|Exec|Filename|Check|Error|error" | Select-Object -Last 30
+          Write-Host "---- app log ----"
+          Get-Content "$env:LOCALAPPDATA\WoW_AH_Scanner\data\logs\scanner.log" -ErrorAction SilentlyContinue | Select-Object -Last 30
+          if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
           if (-not (Test-Path $exe)) { throw "app not installed at $exe" }
-          Start-Sleep -Seconds 10
-          $running = Get-Process -Name "WoW AH Scanner" -ErrorAction SilentlyContinue
-          if (-not $running) { throw "app was not restarted after the silent install" }
-          $running | Stop-Process -Force
+          if (-not $ok) { throw "app was not restarted after the silent install" }
+          Get-Process -Name "WoW AH Scanner" | Stop-Process -Force
           Write-Host "Silent install OK; app restarted by the installer"
 
       - uses: actions/upload-artifact@v4
