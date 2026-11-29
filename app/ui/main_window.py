@@ -71,6 +71,7 @@ not results: the app does not trade.</p>
 class UpdateSignals(QObject):
     ready = Signal(str, str)   # installer path, version
     failed = Signal(str)
+    status = Signal(str)       # progress text for the Update button area
 
 
 class ScanWorker(QObject):
@@ -133,7 +134,7 @@ class MainWindow(QMainWindow):
         self.worker: ScanWorker | None = None
         self.closing = False
 
-        self.setWindowTitle("WoW Forever AH Scanner — PvP Alliance EU")
+        self.setWindowTitle(f"WoW Forever AH Scanner {__version__} — PvP Alliance EU")
         if icon:
             self.setWindowIcon(icon)
         self.resize(1400, 860)
@@ -166,6 +167,14 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(False)
         self.download_label = QLabel("")
         bar.addWidget(self.scan_btn)
+        self.update_btn = QPushButton("Update")
+        self.update_btn.setToolTip("Check GitHub for a newer version and install it now")
+        self.update_btn.clicked.connect(lambda: self.check_for_update(manual=True))
+        bar.addWidget(self.update_btn)
+        self.version_badge = QLabel(f"v{__version__}")
+        self.version_badge.setToolTip("Installed version")
+        self.version_badge.setStyleSheet("color: palette(placeholder-text); padding: 0 6px;")
+        bar.addWidget(self.version_badge)
         bar.addWidget(self.auto)
         bar.addWidget(self.next_label)
         bar.addStretch()
@@ -197,6 +206,8 @@ class MainWindow(QMainWindow):
 
         attribution = QLabel('Prices from <a href="https://ahledger.com/markets/forever/pvp/alliance/eu">AHledger</a>')
         attribution.setOpenExternalLinks(True)
+        self.version_label = QLabel(f"Version {__version__}")
+        self.statusBar().addPermanentWidget(self.version_label)
         self.statusBar().addPermanentWidget(attribution)
 
         self.tray = QSystemTrayIcon(icon or QIcon(), self) if QSystemTrayIcon.isSystemTrayAvailable() else None
@@ -521,7 +532,8 @@ class MainWindow(QMainWindow):
         self._update_busy = False
         self.update_signals = UpdateSignals()
         self.update_signals.ready.connect(self._update_ready)
-        self.update_signals.failed.connect(lambda m: log.warning("update check failed: %s", m))
+        self.update_signals.failed.connect(self._update_failed)
+        self.update_signals.status.connect(self._update_status)
         self.update_timer = QTimer(self)
         self.update_timer.timeout.connect(self.check_for_update)
         if updater.updates_enabled():
@@ -529,24 +541,51 @@ class MainWindow(QMainWindow):
             self.update_timer.start(60 * 60_000)
             QTimer.singleShot(60_000, self.check_for_update)
 
-    def check_for_update(self) -> None:
-        if not self.settings.auto_update or self._update_busy or self.pending_update or self.closing:
+    def check_for_update(self, manual: bool = False) -> None:
+        """Automatic (hourly, if enabled) or manual (Update button) update check."""
+        if self._update_busy or self.pending_update or self.closing:
+            return
+        if not manual and not self.settings.auto_update:
             return
         self._update_busy = True
+        self.update_btn.setEnabled(False)
+        if manual:
+            self._update_status("Checking for updates…")
         folder = paths.data_dir() / "updates"
+        can_install = updater.updates_enabled()
 
         def work():
             try:
                 upd = updater.check()
-                if upd is not None:
+                if upd is None:
+                    if manual:
+                        self.update_signals.status.emit(f"You have the latest version ({__version__}).")
+                elif not can_install:
+                    self.update_signals.status.emit(
+                        f"Version {upd.version} is available. Running from source: update with git instead.")
+                else:
+                    self.update_signals.status.emit(f"Downloading version {upd.version}…")
                     path = updater.download(upd, folder)
                     self.update_signals.ready.emit(str(path), upd.version)
             except Exception as e:  # network trouble must never disturb the app
-                self.update_signals.failed.emit(f"{e.__class__.__name__}: {e}")
+                self.update_signals.failed.emit(f"{e.__class__.__name__}: {e}" if not manual else str(e))
             finally:
                 self._update_busy = False
 
         threading.Thread(target=work, daemon=True).start()
+
+    @Slot(str)
+    def _update_status(self, text: str) -> None:
+        self.statusBar().showMessage(text, 15_000)
+        self.version_label.setText(f"Version {__version__}")
+        if not self.pending_update and not text.startswith(("Checking", "Downloading")):
+            self.update_btn.setEnabled(True)
+
+    @Slot(str)
+    def _update_failed(self, text: str) -> None:
+        log.warning("update check failed: %s", text)
+        self.update_btn.setEnabled(True)
+        self.statusBar().showMessage(f"Update check failed: {text}", 15_000)
 
     @Slot(str, str)
     def _update_ready(self, path: str, version: str) -> None:
@@ -554,9 +593,14 @@ class MainWindow(QMainWindow):
         self._apply_pending_update()
 
     def _apply_pending_update(self) -> None:
-        if not self.pending_update or self.thread is not None or self.closing:
-            return  # wait for a running scan to finish
+        if not self.pending_update or self.closing:
+            return
+        if self.thread is not None:  # wait for a running scan to finish
+            self.statusBar().showMessage(
+                f"Version {self.pending_update[1]} downloaded; it installs when the current scan finishes.", 30_000)
+            return
         path, version = self.pending_update
+        self.version_label.setText(f"Version {__version__} → installing {version}")
         log.info("installing update %s from %s", version, path)
         try:
             backups = paths.data_dir() / "backups"
@@ -593,6 +637,12 @@ class MainWindow(QMainWindow):
         if initial or self.last is None or self.thread is not None or not self.last.data.prices:
             return
         res = reevaluate(self.last.data, self.auc.data, self.settings, datetime.now(timezone.utc))
+        log.info("recalculated with your Auctionator scan (%s): %d prices from Auctionator, %d opportunities: %s",
+                 self.auc.data.full_scan_time,
+                 sum(1 for v in self.last.data.price_source.values() if v == "Auctionator"),
+                 len(res.opportunities),
+                 "; ".join(f"{o.name} buy {o.buy_price} resale {o.resale_price} "
+                           f"[{self.last.data.price_source.get(o.item_id, 'AHledger')}]" for o in res.opportunities[:10]))
         self.last.result = res
         self._fill_opportunities()
         self._refresh_header()

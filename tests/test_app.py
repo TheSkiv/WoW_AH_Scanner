@@ -128,3 +128,25 @@ def test_no_trading_or_foreign_network_code():
     reader += (APP_DIR / "services" / "luasv.py").read_text(encoding="utf-8")
     for w in ("write_bytes", "write_text", "open(", ".unlink(", "shutil", "os.remove", "rename("):
         assert w not in reader
+
+
+def test_version_shown_and_update_button(window, monkeypatch):
+    from app.services import updater
+    from app.version import __version__
+    assert __version__ in window.windowTitle()
+    assert __version__ in window.version_label.text()
+    monkeypatch.setattr(updater, "check", lambda *a, **k: None)
+    window.update_btn.click()
+    assert wait_for(lambda: "latest version" in window.statusBar().currentMessage())
+    assert window.update_btn.isEnabled()
+
+
+def test_update_button_reports_failure(window, monkeypatch):
+    from app.services import updater
+
+    def boom(*a, **k):
+        raise updater.UpdateError("GitHub answered HTTP 503")
+    monkeypatch.setattr(updater, "check", boom)
+    window.update_btn.click()
+    assert wait_for(lambda: "Update check failed" in window.statusBar().currentMessage())
+    assert window.update_btn.isEnabled()
