@@ -111,3 +111,7 @@ class MarketData:
     signals: list[Signal] = field(default_factory=list)
     recipes: dict[str, list[Recipe]] = field(default_factory=dict)  # profession -> recipes
     errors: dict[str, str] = field(default_factory=dict)            # source -> error text
+    # Result item ids picked for a detailed look by the scanner's first pass, with the
+    # reason others were skipped. None = examine everything (tests, offline use).
+    examined: set[int] | None = None
+    skipped_reason: dict[int, str] = field(default_factory=dict)

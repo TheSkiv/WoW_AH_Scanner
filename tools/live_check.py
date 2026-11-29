@@ -29,7 +29,7 @@ def main() -> int:
     client = AhLedgerClient()
     cache = ItemInfoCache(Path(tempfile.mkdtemp()) / "items.json")
     t0 = time.time()
-    outcome = Scanner(client, s, cache).scan(lambda m, d, t: logging.info("%s", m) if d in (0, t) else None)
+    outcome = Scanner(client, s, cache).scan(lambda m, d, t: logging.info("%s", m) if d in (0, t) or d % 10 == 0 else None)
     now = datetime.now(timezone.utc)
     d, r = outcome.data, outcome.result
     lines = [

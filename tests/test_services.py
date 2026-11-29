@@ -100,6 +100,17 @@ def test_rate_limiter_window():
     assert lim.delay_needed() == 0
 
 
+def test_rate_depends_on_key_and_date():
+    from datetime import datetime, timezone
+
+    from app.services.client import request_rate
+    before = datetime(2026, 12, 9, tzinfo=timezone.utc)
+    after = datetime(2026, 12, 10, 1, tzinfo=timezone.utc)
+    assert request_rate("", before) == 250
+    assert request_rate("", after) == 25
+    assert request_rate("ahlk_x", after) == 250
+
+
 def test_api_key_header():
     c, _, _ = make_client([], key="ahlk_test")
     assert c.session.headers["Authorization"] == "Bearer ahlk_test"

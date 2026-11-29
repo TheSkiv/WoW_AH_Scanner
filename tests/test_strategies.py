@@ -27,18 +27,41 @@ def test_flip_hand_checked():
     cands, rej = flip_candidates(flip_market(), NOW, Settings())
     assert not rej
     o = cands[0].best
-    # qty: 20 % of 10 listed = 2. resale 15048, cut 753/unit, deposit loss 0.
-    # net revenue 2*(15048-753) = 28590; cost 20000; profit 8590; ROI 42.95 %
+    # qty: 20 % of 10 listed = 2. Buying 2 of 10 walks the book from the cheapest (10000)
+    # toward the 25th percentile (15200): average 10000 + ceil(5200 x 2 x 2/10) = 12080.
+    # resale 15048, cut 753/unit, deposit loss 0 -> net revenue 2*(15048-753) = 28590
+    # cost 24160 -> profit 4430, ROI 18.33 %
     assert o.quantity == 2
+    assert o.buy_price == 12_080
     assert o.resale_price == 15_048
-    assert o.net_profit == 8_590
-    assert o.roi_bp == 4_295
-    assert o.total_investment == 20_000 + 50  # + 2h deposit 25c/unit up front
+    assert o.net_profit == 4_430
+    assert o.roi_bp == 1_833
+    assert o.total_investment == 24_160 + 50  # + 2h deposit 25c/unit up front
     assert o.max_buy_price == 28_590 * 10_000 // (2 * 11_500)  # ROI exactly 15 %
 
 
+def test_single_unit_costs_cheapest_listing():
+    from app.strategies.flip import depth_prices
+    assert depth_prices(10_000, 15_200, 1, 10) == (10_000, 10_000)
+    assert depth_prices(354, 700, 542, 10_426) == (354 + 36, 354 + 72)
+    assert depth_prices(500, 400, 5, 100) == (500, 500)  # p25 below cheapest: no walk-up
+
+
+def test_erratic_prices_labelled_unreliable():
+    m = flip_market()
+    m.history[100] = history(100, median=15_500, p25=5_000, p75=20_000)
+    cands, rej = flip_candidates(m, NOW, Settings())
+    assert not cands and rej[0].reason.startswith("unreliable prices")
+
+
+def test_unusually_high_roi_flagged():
+    m = smelt_market(ore_price=100)  # 100c ore -> 495c bar: ROI ~ 370 %
+    o = recipe_candidates(m, NOW, Settings())[0][0].best
+    assert o.roi_bp > 15_000 and any("unusually high" in r for r in o.risks)
+
+
 def test_reject_below_min_roi():
-    # buy 13000: profit 28590 - 26000 = 2590 -> 9.96 %
+    # buy 13000: average 13880 for 2 units, profit 28590 - 27760 = 830 -> 3 %
     cands, rej = flip_candidates(flip_market(buy=13_000), NOW, Settings())
     assert not cands and "below the 15 % minimum" in rej[0].reason
 

@@ -21,11 +21,35 @@ from app.strategies.common import (
 )
 
 
+def depth_prices(cheapest: int, p25: int, qty: int, supply: int) -> tuple[int, int]:
+    """(average, last-unit) price for buying `qty` of `supply` listed units.
+
+    Only the cheapest listing and the 25th-percentile listing price are known, so
+    prices are assumed to rise linearly from the cheapest (0 % of supply) to the
+    25th percentile (25 % of supply). Buying fraction f costs on average
+    cheapest + (p25 - cheapest) x 2f, and the last unit cheapest + (p25 - cheapest) x 4f."""
+    gap = max(0, p25 - cheapest)
+    if qty <= 1 or gap == 0 or supply <= 0:
+        return cheapest, cheapest + (gap * 4 * qty // supply if supply > 0 and qty > 1 else 0)
+    avg = cheapest + -(-gap * 2 * qty // supply)        # rounded up
+    last = cheapest + -(-gap * 4 * qty // supply)
+    return avg, last
+
+
+def recent_p25(data: MarketData, item_id: int, fallback: int | None) -> int | None:
+    h = data.history.get(item_id)
+    if h and h.series and h.series[-1].p25 is not None:
+        return h.series[-1].p25
+    return fallback
+
+
 def _build(data: MarketData, item_id: int, name: str, qty: int, now: datetime, s: Settings) -> Opportunity:
     snap = fresh_snapshot(data, item_id, now, s, name)
-    buy = snap.min_buyout
-    if buy is None or buy <= 0:
+    cheapest = snap.min_buyout
+    if cheapest is None or cheapest <= 0:
         raise Reject("no current buyout price")
+    p25 = recent_p25(data, item_id, snap.median) or cheapest
+    buy, last_unit = depth_prices(cheapest, p25, qty, snap.quantity or 0)
     sale = evaluate_sale(data, item_id, qty, include_current_min=False, now=now, settings=s,
                          min_sales_per_day=s.min_sales_per_day_flip)
     cost = buy * qty
@@ -40,7 +64,12 @@ def _build(data: MarketData, item_id: int, name: str, qty: int, now: datetime, s
         raise Reject("more than the allowed share of visible supply")
     risk, risk_notes = rate_risk(sale, roi, s)
     max_buy = max_unit_cost_for_roi(sale.net_revenue, qty, s)
-    lines = [CalcLine(f"Buy {qty} x {fmt(buy)} (current cheapest listing)", -cost, True)] + sale.lines
+    if qty == 1 or buy == cheapest:
+        buy_line = CalcLine(f"Buy {qty} x {fmt(buy)} (current cheapest listing)", -cost, qty == 1)
+    else:
+        buy_line = CalcLine(f"Buy {qty} at about {fmt(buy)} average", -cost, False,
+                            f"cheapest {fmt(cheapest)}, last unit about {fmt(last_unit)}")
+    lines = [buy_line] + sale.lines
     lines.append(CalcLine("Net profit", profit, False))
     lines.append(CalcLine(f"Deposit paid up front, refunded on sale ({sale.deposit.duration_hours} h)",
                           sale.deposit.upfront, True, "cash needed, not a cost"))
@@ -51,14 +80,15 @@ def _build(data: MarketData, item_id: int, name: str, qty: int, now: datetime, s
         sales_per_day=snap.sales_per_day or 0.0, visible_supply=snap.quantity or 0,
         hold_hours=sale.hold_hours, risk=risk, data_time=snap.observed_at, lines=lines,
         assumptions=[
-            f"You can buy {qty} units at or below {fmt(max_buy)} each. The API shows only the cheapest "
-            f"listing ({fmt(buy)}); check the AH and stop buying above {fmt(max_buy)}.",
+            f"Only the cheapest listing ({fmt(cheapest)}) and the 25th-percentile listing price ({fmt(p25)}) "
+            f"are known. Buying {qty} of {snap.quantity} listed is assumed to cost {fmt(buy)} on average. "
+            f"Check the AH and stop buying above {fmt(max_buy)} per unit.",
             f"You win {s.market_capture_bp / 100:g} % of the item's daily sales while listed as cheapest.",
             *sale.resale.explanation,
         ],
         risks=risk_notes,
         reasons=[
-            f"Cheapest listing {fmt(buy)} vs conservative resale {fmt(sale.resale.price)}.",
+            f"Cheapest listing {fmt(cheapest)} vs conservative resale {fmt(sale.resale.price)}.",
             f"Sells about {snap.sales_per_day:g} units/day; {snap.quantity} listed.",
         ],
     )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -71,12 +71,15 @@ def rough_resale(median: int | None, m7: int | None, cheapest: int | None, s: Se
     return ref * (10_000 - s.undercut_bp) // 10_000 * (10_000 - s.ah_cut_bp) // 10_000
 
 
-def prefilter_flips(data: MarketData, s: Settings) -> list[Deal]:
+def prefilter_flips(data: MarketData, s: Settings, skip: set[int] = frozenset()) -> list[Deal]:
     """Cheap first pass over the whole price table plus the deals list.
-    Only these items get the (rate-limited) history download."""
+    Only these items get the (rate-limited) history download. `skip` holds items
+    recently found to have erratic prices (e.g. random-suffix gear sharing one id)."""
     scored: list[tuple[int, int]] = []
     deal_ids = {d.item_id for d in data.deals}
     for iid, p in data.prices.items():
+        if iid in skip:
+            continue
         if not p.min_buyout or not p.quantity or p.sales_per_day is None:
             continue
         if p.sales_per_day < s.min_sales_per_day_flip:
@@ -91,10 +94,9 @@ def prefilter_flips(data: MarketData, s: Settings) -> list[Deal]:
         if units < 1:
             continue
         scored.append(((resale - p.min_buyout) * units, iid))
-    scored.sort(reverse=True)
+    # AHledger's own deals get a small boost so they are examined first among equals.
+    scored.sort(key=lambda t: (t[0] * (5 if t[1] in deal_ids else 4)), reverse=True)
     chosen = [iid for _, iid in scored[:MAX_FLIP_CANDIDATES]]
-    # deals that also pass the rough test are kept even if outside the top list
-    chosen += [iid for _, iid in scored if iid in deal_ids and iid not in chosen]
     out = []
     for iid in chosen:
         p = data.prices[iid]
@@ -103,20 +105,28 @@ def prefilter_flips(data: MarketData, s: Settings) -> list[Deal]:
     return out
 
 
-def prefilter_recipes(data: MarketData, s: Settings) -> set[int]:
-    """Result item ids of eligible recipes whose rough margin can pass the ROI filter."""
+def prefilter_recipes(data: MarketData, s: Settings) -> tuple[set[int], dict[int, str]]:
+    """Result item ids of eligible recipes whose rough margin can pass the ROI filter,
+    plus the reason each other eligible recipe's result was not examined."""
     scored: list[tuple[int, int]] = []
+    why: dict[int, str] = {}
     for recipes in data.recipes.values():
         for r in recipes:
             if eligibility(r, s):
                 continue
             out = data.prices.get(r.result_id)
-            if out is None or out.sales_per_day is None or out.sales_per_day < s.min_sales_per_day_craft:
+            if out is None:
+                why[r.result_id] = f"no current price for {r.result_name}"
+                continue
+            if out.sales_per_day is None or out.sales_per_day < s.min_sales_per_day_craft:
+                why[r.result_id] = (f"{r.result_name} sells {out.sales_per_day or 0:g}/day, below the "
+                                    f"{s.min_sales_per_day_craft:g}/day minimum")
                 continue
             cost = 0
             for g in r.reagents:
                 p = data.prices.get(g.item_id)
                 if p is None or not p.median:
+                    why[r.result_id] = f"no current price for reagent {g.name}"
                     cost = None
                     break
                 cost += p.median * g.qty
@@ -124,10 +134,14 @@ def prefilter_recipes(data: MarketData, s: Settings) -> set[int]:
                 continue
             value = rough_resale(out.median, out.median_7d, out.min_buyout, s) * r.qty_min
             if value * 10_000 < cost * (10_000 + s.min_roi_bp):
+                why[r.result_id] = "below the minimum ROI on a first check with current prices"
                 continue
             scored.append((value - cost, r.result_id))
     scored.sort(reverse=True)
-    return {iid for _, iid in scored[:MAX_RECIPE_CANDIDATES]}
+    chosen = {iid for _, iid in scored[:MAX_RECIPE_CANDIDATES]}
+    for _, iid in scored[MAX_RECIPE_CANDIDATES:]:
+        why[iid] = f"not among the {MAX_RECIPE_CANDIDATES} most promising recipes this scan"
+    return chosen, why
 
 
 class Scanner:
@@ -170,12 +184,23 @@ class Scanner:
         else:
             report("Calculating opportunities", 0, 1)
             result = run_strategies(data, clock(), self.s)
+            self._remember_erratic(result, clock())
             page = MARKET_PAGE.format(slashed=m.replace(".", "/"))
             for o in result.opportunities + result.unallocated:
                 o.url = data.urls.get(o.item_id) or page
         self.client.purge_expired()
         return ScanOutcome(started, clock(), data, result, dict(errors),
                            self.client.requests_made - start_requests, cancelled)
+
+    def _remember_erratic(self, result: StrategyResult, now: datetime) -> None:
+        """Skip items with erratic prices (usually random-suffix gear) for 24 h."""
+        until = (now + timedelta(hours=24)).isoformat()
+        for rej in result.rejections:
+            if rej.key.startswith("flip:") and rej.reason.startswith("unreliable prices"):
+                iid = int(rej.key.split(":")[1])
+                self.items.items.setdefault(iid, {"name": rej.name, "vendorSell": None, "url": ""})
+                self.items.items[iid]["erratic_until"] = until
+        self.items.save()
 
     # --- steps -------------------------------------------------------------------
     def _download_optional(self, data: MarketData, report: Progress) -> None:
@@ -216,9 +241,13 @@ class Scanner:
 
     def _download_details(self, data: MarketData, report: Progress) -> None:
         m = self.s.market_id
-        flips = prefilter_flips(data, self.s) if self.s.enable_flips else []
+        now = datetime.now(timezone.utc).isoformat()
+        erratic = {iid for iid, info in self.items.items.items() if info.get("erratic_until", "") > now}
+        flips = prefilter_flips(data, self.s, erratic) if self.s.enable_flips else []
         data.deals = flips
-        ids = [d.item_id for d in flips] + sorted(prefilter_recipes(data, self.s) - {d.item_id for d in flips})
+        recipe_ids, data.skipped_reason = prefilter_recipes(data, self.s)
+        data.examined = set(recipe_ids)
+        ids = [d.item_id for d in flips] + sorted(recipe_ids - {d.item_id for d in flips})
         total = len(ids)
         for i, iid in enumerate(ids):
             report(f"Item details {i + 1}/{total}", i, total)

@@ -17,6 +17,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Callable
 from urllib.parse import urlencode, urlparse
 
@@ -28,10 +29,19 @@ BASE_URL = "https://api.ahledger.com"
 ALLOWED_HOST = "api.ahledger.com"
 USER_AGENT = "WoW_AH_Scanner/1.0 (personal read-only market research)"
 
-# Keyless limit drops to 30/min on 10 Dec 2026; stay below it. A free key allows 300/min.
+# Keyless: 300/min until 10 Dec 2026, then 30/min. A free key allows 300/min.
+# We stay ~15 % below each limit.
+KEYLESS_CUTOFF = datetime(2026, 12, 10, tzinfo=timezone.utc)
 RATE_NO_KEY = 25
 RATE_WITH_KEY = 250
 MARKET_TOOL_RATE = 50  # deals/signals/crafting/structure: 60/min
+
+
+def request_rate(api_key: str, now: datetime | None = None) -> int:
+    now = now or datetime.now(timezone.utc)
+    if api_key or now < KEYLESS_CUTOFF:
+        return RATE_WITH_KEY
+    return RATE_NO_KEY
 
 
 class ApiError(Exception):
@@ -94,7 +104,7 @@ class AhLedgerClient:
         self.session.headers["User-Agent"] = USER_AGENT
         if api_key:
             self.session.headers["Authorization"] = f"Bearer {api_key}"
-        self.limiter = RateLimiter(RATE_WITH_KEY if api_key else RATE_NO_KEY, clock)
+        self.limiter = RateLimiter(request_rate(api_key), clock)
         self.tool_limiter = RateLimiter(MARKET_TOOL_RATE, clock)
         self.clock = clock
         self.cancel_event = threading.Event()

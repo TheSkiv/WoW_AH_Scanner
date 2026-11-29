@@ -68,7 +68,8 @@ def evaluate_sale(
     resale = conservative_resale(snap, data.history.get(item_id), include_current_min=include_current_min,
                                  hold_hours=hold, now=now, settings=settings)
     if not resale.ok:
-        raise Reject("insufficient data: " + "; ".join(resale.problems))
+        label = "unreliable prices" if any(p.startswith("erratic") for p in resale.problems) else "insufficient data"
+        raise Reject(f"{label}: " + "; ".join(resale.problems))
     price = resale.price
     dep = plan_deposit(qty=units, units_per_hour=rate, vendor_sell=data.vendor_prices.get(item_id),
                        listing_price=price, settings=settings)
@@ -161,6 +162,10 @@ def rate_risk(sale: SaleEval, roi: int, settings: Settings) -> tuple[Risk, list[
     if roi < settings.preferred_roi_bp:
         score += 1
         notes.append("ROI is below the preferred 25 %, so small price moves can erase the profit.")
+    if roi > 15_000:
+        score = max(score, 1)
+        notes.append(f"ROI of {roi / 100:.0f} % is unusually high: thin market or a mispriced listing. "
+                     "Check the item's listings on the AH before committing.")
     if sale.deposit.expected_loss > 0:
         notes.append("Some listings are expected to expire; their deposits are lost.")
     risk = Risk.LOW if score == 0 else Risk.MEDIUM if score <= 2 else Risk.HIGH

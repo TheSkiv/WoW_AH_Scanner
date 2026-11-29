@@ -129,6 +129,10 @@ def recipe_candidates(data: MarketData, now: datetime, s: Settings) -> tuple[lis
             if why:
                 rejected.append(Rejection(kind, key, r.name, why))
                 continue
+            if data.examined is not None and r.result_id not in data.examined:
+                rejected.append(Rejection(kind, key, r.name, data.skipped_reason.get(
+                    r.result_id, "below the minimum ROI on a first check with current prices")))
+                continue
             try:
                 # Upper bound on crafts from reagent supply and exposure.
                 cap = 10_000
