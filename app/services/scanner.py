@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -30,6 +31,8 @@ log = logging.getLogger(__name__)
 PROFESSIONS = ("Blacksmithing", "Mining")
 MAX_FLIP_CANDIDATES = 40
 MAX_RECIPE_CANDIDATES = 30
+DETAIL_BUDGET_SECONDS = 180      # stop fetching item details after this; the rest are skipped
+SLOW_ITEM_SKIP = timedelta(hours=1)  # items whose details timed out are skipped for a while
 MARKET_PAGE = "https://ahledger.com/markets/{slashed}"
 
 Progress = Callable[[str, int, int], None]  # (message, done, total)
@@ -256,9 +259,19 @@ class Scanner:
         recipe_ids, data.skipped_reason = prefilter_recipes(data, self.s)
         data.examined = set(recipe_ids)
         ids = [d.item_id for d in flips] + sorted(recipe_ids - {d.item_id for d in flips})
+        slow = {iid for iid, info in self.items.items.items() if info.get("slow_until", "") > now}
         total = len(ids)
+        started = time.monotonic()
         for i, iid in enumerate(ids):
             report(f"Item details {i + 1}/{total}", i, total)
+            if iid in slow:
+                data.errors[f"prices:{iid}"] = "skipped: AHledger was too slow for this item recently"
+                continue
+            if time.monotonic() - started > DETAIL_BUDGET_SECONDS:
+                for rest in ids[i:]:
+                    data.errors[f"prices:{rest}"] = "skipped: scan time limit reached (AHledger slow)"
+                log.warning("detail time limit reached; %d items skipped", total - i)
+                break
             try:
                 h = parse_prices(self.client.prices(m, iid, "7d"))
                 data.history[iid] = h
@@ -266,6 +279,10 @@ class Scanner:
                     data.names[iid] = h.name
             except (ApiError, ParseError) as e:
                 data.errors[f"prices:{iid}"] = str(e)
+                if "network error" in str(e) or "HTTP 5" in str(e):
+                    until = (datetime.now(timezone.utc) + SLOW_ITEM_SKIP).isoformat()
+                    self.items.items.setdefault(iid, {"name": "", "vendorSell": None, "url": ""})["slow_until"] = until
+                    continue
             info = self.items.items.get(iid)
             if info is None or info.get("vendorSell") is None:
                 try:

@@ -141,7 +141,13 @@ class AhLedgerClient:
         return u
 
     # --- core request ----------------------------------------------------------
-    def get_text(self, path: str, params: dict | None = None, *, market_tool: bool = False) -> str:
+    def get_text(self, path: str, params: dict | None = None, *, market_tool: bool = False,
+                 attempts: int | None = None, timeout: tuple[float, float] | None = None) -> str:
+        """GET with caching, rate limiting and retries. `attempts`/`timeout` override
+        the defaults for optional per-item details, where a slow item should be
+        skipped quickly instead of holding up the scan."""
+        max_attempts = attempts or self.max_attempts
+        req_timeout = timeout or self.timeout
         u = self.url(path, params)
         cached = self.cache.get(u)
         now = self.clock()
@@ -165,9 +171,9 @@ class AhLedgerClient:
                 self.on_activity(True, path)
             try:
                 self.requests_made += 1
-                resp = self.session.get(u, headers=headers, timeout=self.timeout)
+                resp = self.session.get(u, headers=headers, timeout=req_timeout)
             except (requests.Timeout, requests.ConnectionError) as e:
-                if attempt >= self.max_attempts:
+                if attempt >= max_attempts:
                     raise ApiError(f"network error: {e.__class__.__name__}") from e
                 log.warning("GET %s failed (%s), retry %d", path, e.__class__.__name__, attempt)
                 self.wait(min(60, 2 ** attempt))
@@ -180,7 +186,7 @@ class AhLedgerClient:
                 cached.expires = self.clock() + max_age(resp.headers.get("Cache-Control"))
                 return cached.body
             if resp.status_code in (429, 503):
-                if attempt >= self.max_attempts:
+                if attempt >= max_attempts:
                     raise ApiError(f"HTTP {resp.status_code} after {attempt} attempts", resp.status_code)
                 retry_after = resp.headers.get("Retry-After")
                 delay = float(retry_after) if retry_after and retry_after.isdigit() else 2 ** attempt
@@ -188,7 +194,7 @@ class AhLedgerClient:
                 self.wait(min(delay, 120))
                 continue
             if resp.status_code >= 500:
-                if attempt >= self.max_attempts:
+                if attempt >= max_attempts:
                     raise ApiError(f"HTTP {resp.status_code}", resp.status_code)
                 self.wait(min(60, 2 ** attempt))
                 continue
@@ -201,8 +207,9 @@ class AhLedgerClient:
             self.cache[u] = CachedResponse(body, self.clock() + age, resp.headers.get("ETag"))
             return body
 
-    def get_json(self, path: str, params: dict | None = None, *, market_tool: bool = False) -> dict:
-        text = self.get_text(path, params, market_tool=market_tool)
+    def get_json(self, path: str, params: dict | None = None, *, market_tool: bool = False,
+                 attempts: int | None = None, timeout: tuple[float, float] | None = None) -> dict:
+        text = self.get_text(path, params, market_tool=market_tool, attempts=attempts, timeout=timeout)
         try:
             obj = json.loads(text)
         except ValueError as e:
@@ -230,11 +237,17 @@ class AhLedgerClient:
     def crafting(self, market: str, profession: str) -> dict:
         return self.get_json(f"/v1/crafting/{market}", {"profession": profession, "all": 1}, market_tool=True)
 
+    # Per-item details are optional: 2 tries with a 12 s read timeout, then skip.
+    DETAIL_ATTEMPTS = 2
+    DETAIL_TIMEOUT = (5, 12)
+
     def prices(self, market: str, item_id: int, range_: str = "7d") -> dict:
-        return self.get_json(f"/v1/prices/{market}/{int(item_id)}", {"range": range_})
+        return self.get_json(f"/v1/prices/{market}/{int(item_id)}", {"range": range_},
+                             attempts=self.DETAIL_ATTEMPTS, timeout=self.DETAIL_TIMEOUT)
 
     def item(self, item_id: int) -> dict:
-        return self.get_json(f"/v1/items/{int(item_id)}", {"game": "forever"})
+        return self.get_json(f"/v1/items/{int(item_id)}", {"game": "forever"},
+                             attempts=self.DETAIL_ATTEMPTS, timeout=self.DETAIL_TIMEOUT)
 
     def health(self) -> dict:
         return self.get_json("/health")

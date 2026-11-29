@@ -264,3 +264,44 @@ def test_notification_dedup(cache, tmp_path):
     o = opps[0]
     o.buy_price = int(o.buy_price * 0.9)  # price moved 10 %
     assert h.to_notify(opps) == [o]
+
+
+def test_item_details_give_up_after_two_tries():
+    c, sleeps, _ = make_client([requests.Timeout(), requests.Timeout(), FakeResp(200, "{}")])
+    with pytest.raises(ApiError):
+        c.prices("m", 1)
+    assert len(c.session.calls) == 2 and sleeps == [2]
+
+
+class SlowItemClient(FakeClient):
+    def __init__(self, slow_id, **kw):
+        super().__init__(**kw)
+        self.slow_id = slow_id
+        self.price_calls = []
+
+    def prices(self, m, item_id, range_="7d"):
+        self.price_calls.append(item_id)
+        if item_id == self.slow_id:
+            raise ApiError("network error: ReadTimeout")
+        return super().prices(m, item_id, range_)
+
+
+def test_slow_item_is_skipped_on_the_next_scan(cache):
+    c1 = SlowItemClient(100)
+    Scanner(c1, Settings(), cache).scan(now=lambda: NOW)
+    assert 100 in c1.price_calls and "slow_until" in cache.items[100]
+    c2 = SlowItemClient(100)
+    out = Scanner(c2, Settings(), cache).scan(now=lambda: NOW)
+    assert 100 not in c2.price_calls                       # not retried for an hour
+    assert "too slow" in out.errors["prices:100"]
+    assert "smelting:3307" in {o.key for o in out.result.opportunities}  # rest of the scan unaffected
+
+
+def test_detail_time_limit(cache, monkeypatch):
+    from app.services import scanner as S
+    monkeypatch.setattr(S, "DETAIL_BUDGET_SECONDS", -1)    # limit already reached
+    c = SlowItemClient(-1)
+    out = Scanner(c, Settings(), cache).scan(now=lambda: NOW)
+    assert c.price_calls == []
+    assert any("time limit" in v for v in out.errors.values())
+    assert not out.result.opportunities                    # no history -> nothing recommended
