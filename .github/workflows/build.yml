@@ -48,6 +48,10 @@ jobs:
           else { $v = "1.0.${{ github.run_number }}" }
           "version=$v" >> $env:GITHUB_OUTPUT
 
+      - name: Stamp version into the app
+        shell: pwsh
+        run: Set-Content -Path app/version.py -Value "__version__ = `"${{ steps.ver.outputs.version }}`""
+
       - name: Build app (PyInstaller, no console)
         run: pyinstaller packaging/scanner.spec --noconfirm
 
@@ -69,6 +73,20 @@ jobs:
       - name: Build installer
         shell: pwsh
         run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=${{ steps.ver.outputs.version }}" packaging\installer.iss'
+
+      - name: Silent-install test (the path automatic updates take)
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist/installer/*.exe).FullName
+          $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CLOSEAPPLICATIONS" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
+          $exe = "$env:LOCALAPPDATA\Programs\WoW AH Scanner\WoW AH Scanner.exe"
+          if (-not (Test-Path $exe)) { throw "app not installed at $exe" }
+          Start-Sleep -Seconds 10
+          $running = Get-Process -Name "WoW AH Scanner" -ErrorAction SilentlyContinue
+          if (-not $running) { throw "app was not restarted after the silent install" }
+          $running | Stop-Process -Force
+          Write-Host "Silent install OK; app restarted by the installer"
 
       - uses: actions/upload-artifact@v4
         with:

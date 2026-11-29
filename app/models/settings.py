@@ -64,6 +64,7 @@ class Settings:
 
     # Scanning / notifications
     scan_interval_minutes: int = 60
+    auto_update: bool = True
     notify_new_opportunities: bool = True
     api_key: str = ""
 

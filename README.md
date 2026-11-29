@@ -20,8 +20,11 @@ or game files, and never asks for account details. Prices from AHledger.
    Python needed. Tick "Create a desktop shortcut".
 3. Start **WoW AH Scanner** from the desktop or Start menu.
 
-**Update:** run the newer Setup file. It replaces the program and keeps your
-settings and history.
+**Updates are automatic** (from version 1.2.0): the app checks GitHub every
+hour, downloads a new version, verifies it against GitHub's published SHA-256
+digest, installs it silently and restarts itself. A running scan is allowed to
+finish first. Settings and history are kept. Turn it off under Settings →
+Scanning → *Install updates automatically*.
 
 **Your data** lives in `%LOCALAPPDATA%\WoW_AH_Scanner` (settings, history,
 logs, item cache). Uninstalling leaves it in place; delete the folder to remove it.

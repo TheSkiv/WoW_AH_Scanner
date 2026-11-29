@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from datetime import datetime, timezone
 
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
@@ -36,7 +37,11 @@ from app.models.money import fmt
 from app.models.settings import Settings
 from app.services.client import AhLedgerClient
 from app.services.history import History
+import threading
+
+from app.services import updater
 from app.services.auctionator import AuctionatorSource, candidate_wow_folders
+from app.version import __version__
 from app.services.scanner import ItemInfoCache, ScanOutcome, Scanner, reevaluate
 from app.strategies.recipes import eligibility, kind_for
 from app.ui.detail import DetailPanel
@@ -55,10 +60,16 @@ ABOUT_HTML = """
 <li>Never buys, bids, cancels or lists anything. All trading is done by you, in-game.</li>
 <li>All local data stays in: <code>{base}</code></li>
 </ul>
+<p>Version {version}. Updates install automatically when enabled in Settings.</p>
 <p>Prices from <a href="https://ahledger.com/markets/forever/pvp/alliance/eu" rel="nofollow">AHledger</a>.</p>
 <p>Figures marked <i>Estimate</i> depend on assumptions shown in each opportunity. Profits are expected values,
 not results: the app does not trade.</p>
 """
+
+
+class UpdateSignals(QObject):
+    ready = Signal(str, str)   # installer path, version
+    failed = Signal(str)
 
 
 class ScanWorker(QObject):
@@ -178,7 +189,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.settings_page, "Settings")
         about = QTextBrowser()
         about.setOpenExternalLinks(True)
-        about.setHtml(ABOUT_HTML.format(base=paths.base_dir()))
+        about.setHtml(ABOUT_HTML.format(base=paths.base_dir(), version=__version__))
         self.tabs.addTab(about, "About")
         root.addWidget(self.tabs, 1)
         self.setCentralWidget(central)
@@ -202,6 +213,7 @@ class MainWindow(QMainWindow):
         self.auc_timer.timeout.connect(self._check_auctionator)
         self.auc_timer.start(10_000)
         self._check_auctionator(initial=True)
+        self._setup_updates()
 
         self._refresh_header()
         self._refresh_history()
@@ -392,6 +404,8 @@ class MainWindow(QMainWindow):
         self.download_label.setText("")
         if self.cards["Scanner status"].text() == "Scanning…":
             self.cards["Scanner status"].setText("Idle" if not self.auto.isChecked() else "Waiting for next scan")
+        if getattr(self, "pending_update", None):
+            QTimer.singleShot(0, self._apply_pending_update)
 
     def _notify(self, opps) -> None:
         if not self.settings.notify_new_opportunities or not self.tray:
@@ -491,6 +505,58 @@ class MainWindow(QMainWindow):
             known.discard(sid)
         self.settings.known_recipes = sorted(known)
         self.settings.save(paths.config_file())
+
+    # --- self-update ------------------------------------------------------------------
+    def _setup_updates(self) -> None:
+        self.pending_update: tuple[str, str] | None = None
+        self._update_busy = False
+        self.update_signals = UpdateSignals()
+        self.update_signals.ready.connect(self._update_ready)
+        self.update_signals.failed.connect(lambda m: log.warning("update check failed: %s", m))
+        self.update_timer = QTimer(self)
+        self.update_timer.timeout.connect(self.check_for_update)
+        if updater.updates_enabled():
+            updater.cleanup(paths.data_dir() / "updates")
+            self.update_timer.start(60 * 60_000)
+            QTimer.singleShot(60_000, self.check_for_update)
+
+    def check_for_update(self) -> None:
+        if not self.settings.auto_update or self._update_busy or self.pending_update or self.closing:
+            return
+        self._update_busy = True
+        folder = paths.data_dir() / "updates"
+
+        def work():
+            try:
+                upd = updater.check()
+                if upd is not None:
+                    path = updater.download(upd, folder)
+                    self.update_signals.ready.emit(str(path), upd.version)
+            except Exception as e:  # network trouble must never disturb the app
+                self.update_signals.failed.emit(f"{e.__class__.__name__}: {e}")
+            finally:
+                self._update_busy = False
+
+        threading.Thread(target=work, daemon=True).start()
+
+    @Slot(str, str)
+    def _update_ready(self, path: str, version: str) -> None:
+        self.pending_update = (path, version)
+        self._apply_pending_update()
+
+    def _apply_pending_update(self) -> None:
+        if not self.pending_update or self.thread is not None or self.closing:
+            return  # wait for a running scan to finish
+        path, version = self.pending_update
+        log.info("installing update %s from %s", version, path)
+        self._banner(f"Installing version {version}. The scanner will restart in a few seconds.", error=False)
+        try:
+            updater.launch_installer(Path(path))
+        except OSError as e:
+            log.error("could not start installer: %s", e)
+            self.pending_update = None
+            return
+        QTimer.singleShot(1500, self.close)
 
     def _check_auctionator(self, initial: bool = False) -> None:
         """Reload Auctionator.lua when WoW rewrites it; re-score without downloading."""
@@ -596,6 +662,7 @@ class MainWindow(QMainWindow):
         self.timer.stop()
         self.tick.stop()
         self.auc_timer.stop()
+        self.update_timer.stop()
         self.client.cancel()
         if self.thread is not None:
             self.thread.quit()

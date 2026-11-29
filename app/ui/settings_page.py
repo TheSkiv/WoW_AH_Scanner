@@ -136,10 +136,12 @@ class SettingsPage(QWidget):
         f = group("Scanning")
         self.interval = int_box(15, 24 * 60, " min")
         self.notify = QCheckBox("Show a notification for new opportunities")
+        self.auto_update = QCheckBox("Install updates automatically (checked hourly; the app restarts itself)")
         self.key = QLineEdit(); self.key.setEchoMode(QLineEdit.Password)
         self.key.setPlaceholderText("optional free AHledger API key (ahlk_...)")
         f.addRow("Automatic scan every", self.interval)
         f.addRow(self.notify)
+        f.addRow(self.auto_update)
         f.addRow("AHledger API key", self.key)
         f.addRow(QLabel("Without a key AHledger allows 30 requests/min from 10 Dec 2026; "
                         "a free key from ahledger.com raises this and makes scans faster."))
@@ -184,6 +186,7 @@ class SettingsPage(QWidget):
         self.spread.setValue(s.max_reference_spread_bp / 100)
         self.interval.setValue(s.scan_interval_minutes)
         self.notify.setChecked(s.notify_new_opportunities)
+        self.auto_update.setChecked(s.auto_update)
         self.key.setText(s.api_key)
         self.use_auc.setChecked(s.use_auctionator)
         self.wow_folder.setText(s.wow_folder)
@@ -208,6 +211,7 @@ class SettingsPage(QWidget):
             min_deposit=self.min_dep.value(), undercut_bp=bp(self.undercut),
             market_capture_bp=bp(self.capture), max_reference_spread_bp=bp(self.spread),
             scan_interval_minutes=self.interval.value(), notify_new_opportunities=self.notify.isChecked(),
+            auto_update=self.auto_update.isChecked(),
             api_key=self.key.text().strip(),
             use_auctionator=self.use_auc.isChecked(), wow_folder=self.wow_folder.text().strip(),
             auctionator_realm=self.auc_realm.text().strip() or "PvP Alliance",

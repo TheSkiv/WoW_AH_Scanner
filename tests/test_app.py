@@ -117,7 +117,9 @@ def test_no_trading_or_foreign_network_code():
     assert not re.search(r"\.(post|put|patch|delete)\(", src)
     assert "session.get(" in src
     hosts = set(re.findall(r"https?://([a-zA-Z0-9.-]+)", src))
-    assert hosts <= {"api.ahledger.com", "ahledger.com"}
+    assert hosts <= {"api.ahledger.com", "ahledger.com",               # market data
+                     "api.github.com", "github.com",                   # app updates
+                     "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
     for forbidden in ("ReadProcessMemory", "WriteProcessMemory", "pyautogui", "pynput", "keyboard.press",
                       "SendInput", "pywinauto"):
         assert forbidden not in src

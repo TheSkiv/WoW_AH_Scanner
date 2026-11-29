@@ -37,3 +37,5 @@ Name: "{userdesktop}\WoW AH Scanner"; Filename: "{app}\WoW AH Scanner.exe"; Task
 
 [Run]
 Filename: "{app}\WoW AH Scanner.exe"; Description: "Start WoW AH Scanner"; Flags: nowait postinstall skipifsilent
+; Automatic updates install silently: start the app again afterwards.
+Filename: "{app}\WoW AH Scanner.exe"; Flags: nowait; Check: WizardSilent

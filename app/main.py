@@ -14,7 +14,7 @@ if __package__ in (None, ""):  # allow `python app/main.py`
 from app.models.settings import Settings  # noqa: E402
 from app.utils import paths  # noqa: E402
 
-VERSION = "1.0.0"
+from app.version import __version__ as VERSION  # noqa: E402
 
 
 def setup_logging() -> None:
