@@ -98,7 +98,10 @@ class History:
         dest.close()
         old = sorted(folder.glob("history-*.db"))
         for f in old[:-BACKUPS_KEPT]:
-            f.unlink(missing_ok=True)
+            try:
+                f.unlink(missing_ok=True)
+            except OSError:  # e.g. open in another program on Windows: keep it, try next time
+                pass
         return target
 
     def close(self) -> None:

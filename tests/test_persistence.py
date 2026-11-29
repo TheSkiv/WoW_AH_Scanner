@@ -85,6 +85,7 @@ def test_backup_is_a_complete_copy(tmp_path):
     b = h.backup(tmp_path / "backups", "before-1.3.0")
     copy = History(b)
     assert copy.price_series(100) == h.price_series(100)
+    copy.close()
     for i in range(12):
         h.backup(tmp_path / "backups", f"t{i:02d}")
     assert len(list((tmp_path / "backups").glob("history-*.db"))) == 10  # bounded
