@@ -11,7 +11,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
-from PySide6.QtCore import QCoreApplication, Qt  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent, Qt  # noqa: E402
 
 from app.models.settings import Settings  # noqa: E402
 from app.services.history import History  # noqa: E402
@@ -37,6 +37,9 @@ def window(qapp, tmp_path, monkeypatch):
     win = main_window.MainWindow(Settings(), hist, ItemInfoCache(tmp_path / "items.json"))
     yield win
     win.close()
+    win.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    QCoreApplication.processEvents()
     hist.close()
 
 

@@ -74,6 +74,12 @@ def main() -> int:
     win.show()
     code = app.exec()
     still_running = win.thread is not None and win.thread.isRunning()
+    # Destroy Qt objects in a defined order before the interpreter shuts down.
+    if win.tray:
+        win.tray.hide()
+    win.deleteLater()
+    from PySide6.QtCore import QCoreApplication, QEvent
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
     history.close()
     log.info("closed (code %s)", code)
     if still_running:
